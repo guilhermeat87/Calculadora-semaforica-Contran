@@ -164,10 +164,10 @@ saturacoes = []
 cols = st.columns(2)
 for i in range(num_fases):
     with cols[0]:
-        fluxo = st.number_input(f"Fluxo de Veículos - Fase {i+1} (vph)", min_value=0, value=100, step=1, key=f"fluxo_{i}")
+        fluxo = st.number_input(f"Fluxo de Veículos - Fase {i+1} (ucp/h)", min_value=0, value=100, step=1, key=f"fluxo_{i}")
         fluxos.append(fluxo)
     with cols[1]:
-        sat = st.number_input(f"Fluxo de Saturação - Fase {i+1} (vph)", min_value=1, value=1800, step=1, key=f"sat_{i}")
+        sat = st.number_input(f"Fluxo de Saturação - Fase {i+1} (ucp/h)", min_value=1, value=1800, step=1, key=f"sat_{i}")
         saturacoes.append(sat)
 
 # Seletor com os dois métodos de ciclo
