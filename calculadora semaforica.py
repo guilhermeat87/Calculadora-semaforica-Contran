@@ -337,8 +337,8 @@ st.markdown(
     """
     <hr style="border: 1px solid #1e2d4a; margin-top: 2em;">
     <div style='text-align: center; color: #90caf9; font-size: 0.9rem; margin-top: 1em;'>
-        Desenvolvido por <strong>Guilherme Andrade Teixeira</strong> <br>
-        © 2025 — Todos os direitos reservados.
+        <strong>Guilherme Andrade Teixeira</strong> <br>
+        © 2025
     </div>
     """,
     unsafe_allow_html=True,
