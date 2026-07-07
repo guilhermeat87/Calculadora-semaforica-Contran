@@ -255,7 +255,7 @@ if st.button("Calcular Tempos Verdes", key="btn_verde"):
             st.dataframe(df_verde, use_container_width=True)
 
             # --- Verifica se há verdes abaixo de 15s ---
-            verde_minimo = 15
+            verde_minimo = 12
             if any(t < verde_minimo for t in tempos):
                 st.warning(f"⚠️ Foi detectado tempo verde inferior a {verde_minimo}s. Aplicando reprogramação proporcional...")
 
