@@ -192,6 +192,39 @@ def processar_excel_travessias(
     return dados, extrair(completa), extrair(meia_c), extrair(meia_d)
 
 
+def processar_excel_travessia_unica(
+    df: pd.DataFrame, coluna_id: str, coluna_tempo: str,
+) -> Tuple[pd.DataFrame, List[float]]:
+    """Classifica os pedestres para vias sem canteiro (um único tempo por travessia)."""
+    cols = [coluna_id, coluna_tempo]
+    if len(set(cols)) < 2:
+        raise ValueError("Selecione duas colunas diferentes: identificação e tempo de travessia.")
+
+    dados = df[cols].copy()
+    dados.columns = ["pedestre", "tempo_travessia"]
+
+    original = dados["tempo_travessia"].copy()
+    dados["tempo_travessia"] = pd.to_numeric(dados["tempo_travessia"], errors="coerce")
+
+    invalidos = original.notna() & dados["tempo_travessia"].isna()
+    if invalidos.any():
+        linhas = [str(i + 2) for i in dados.index[invalidos]]
+        raise ValueError("Foram encontrados valores não numéricos nas linhas " + ", ".join(linhas) + ".")
+
+    negativos = (dados["tempo_travessia"] < 0).fillna(False)
+    if negativos.any():
+        linhas = [str(i + 2) for i in dados.index[negativos]]
+        raise ValueError("Foram encontrados tempos negativos nas linhas " + ", ".join(linhas) + ".")
+
+    preenchido = dados["tempo_travessia"].notna()
+    dados["tipo_travessia"] = "Sem tempo medido"
+    dados.loc[preenchido, "tipo_travessia"] = "Travessia"
+    dados["tempo_total_analise"] = dados["tempo_travessia"]
+
+    tempos = dados.loc[preenchido, "tempo_total_analise"].astype(float).tolist()
+    return dados, tempos
+
+
 def selecionar_resultado_principal(
     resultados: List[ResultadoSemaforoPedestres], criterio: str
 ) -> Optional[ResultadoSemaforoPedestres]:
@@ -261,11 +294,15 @@ def pagina_pedestres() -> None:
         """
         O aplicativo utiliza:
 
-        - **uma única demanda horária de pedestres**, informada manualmente;
-        - **uma amostra de tempos de espera**, importada do Excel.
+        - **Demanda horária de pedestres**;
+        - **uma amostra de tempos de espera para travessia**, importada do Excel.
 
         A demanda horária informada será utilizada para calcular o PVer
         de cada tipo de travessia identificado na amostra.
+
+        Ferramenta baseada no **Manual Brasileiro de Sinalização de Trânsito (Volume V) de 2022**.
+        Você pode baixar o documento completo clicando no link abaixo:
+        [Baixar Manual em PDF](https://www.gov.br/transportes/pt-br/assuntos/transito/arquivos-senatran/docs/copy_of___05___MBST_Vol._V___Sinalizacao_Semaforica.pdf)
         """
     )
 
@@ -298,25 +335,49 @@ def pagina_pedestres() -> None:
     )
 
     st.header("2. Amostra dos tempos de espera")
-    st.markdown(
-        """
-        Estrutura sugerida do arquivo:
 
-        | pedestre | sentido_crescente | sentido_decrescente |
-        |---|---:|---:|
-        | 1 | 20 | 30 |
-        | 2 | 18 | |
-        | 3 | | 25 |
-        | 4 | 22 | 28 |
-
-        Classificação:
-
-        - dois sentidos preenchidos: travessia completa;
-        - somente crescente: meia travessia crescente;
-        - somente decrescente: meia travessia decrescente;
-        - dois sentidos vazios: registro sem tempo medido.
-        """
+    tipo_via = st.radio(
+        "A via possui canteiro central (travessia feita em duas etapas)?",
+        ["Sim — 2 sentidos (crescente/decrescente)", "Não — 1 sentido único"],
+        horizontal=True,
     )
+    duas_etapas = tipo_via.startswith("Sim")
+
+    if duas_etapas:
+        st.markdown(
+            """
+            Estrutura sugerida do arquivo:
+
+            | pedestre | sentido_crescente | sentido_decrescente |
+            |---|---:|---:|
+            | 1 | 20 | 30 |
+            | 2 | 18 | |
+            | 3 | | 25 |
+            | 4 | 22 | 28 |
+
+            Classificação:
+
+            - dois sentidos preenchidos: travessia completa;
+            - somente crescente: meia travessia crescente;
+            - somente decrescente: meia travessia decrescente;
+            - dois sentidos vazios: registro sem tempo medido.
+            """
+        )
+    else:
+        st.markdown(
+            """
+            Estrutura sugerida do arquivo:
+
+            | pedestre | tempo_travessia |
+            |---|---:|
+            | 1 | 25 |
+            | 2 | 30 |
+            | 3 | |
+
+            Como a via não tem canteiro, cada pedestre atravessa em uma única etapa —
+            não há soma de dois sentidos.
+            """
+        )
 
     arquivo_excel = st.file_uploader("Selecione o arquivo Excel com os tempos:", type=["xlsx", "xls"])
 
@@ -325,34 +386,50 @@ def pagina_pedestres() -> None:
     tempos_meia_crescente: List[float] = []
     tempos_meia_decrescente: List[float] = []
 
+    minimo_colunas = 3 if duas_etapas else 2
+
     if arquivo_excel is not None:
         try:
             df_excel = pd.read_excel(arquivo_excel)
 
             if df_excel.empty:
                 st.warning("O arquivo importado não possui registros.")
-            elif len(df_excel.columns) < 3:
-                st.error("O arquivo deve possuir pelo menos três colunas.")
+            elif len(df_excel.columns) < minimo_colunas:
+                st.error(f"O arquivo deve possuir pelo menos {minimo_colunas} colunas.")
             else:
                 st.subheader("Prévia do arquivo importado")
                 st.dataframe(df_excel.head(30), use_container_width=True, hide_index=True)
 
                 cols_disp = df_excel.columns.tolist()
-                c1, c2, c3 = st.columns(3)
-                with c1:
-                    coluna_id = st.selectbox("Coluna de identificação do pedestre:", cols_disp, index=0)
-                with c2:
-                    coluna_crescente = st.selectbox(
-                        "Coluna do sentido crescente:", cols_disp, index=1 if len(cols_disp) > 1 else 0
-                    )
-                with c3:
-                    coluna_decrescente = st.selectbox(
-                        "Coluna do sentido decrescente:", cols_disp, index=2 if len(cols_disp) > 2 else 0
-                    )
 
-                dados_classificados, tempos_completos, tempos_meia_crescente, tempos_meia_decrescente = (
-                    processar_excel_travessias(df_excel, coluna_id, coluna_crescente, coluna_decrescente)
-                )
+                if duas_etapas:
+                    c1, c2, c3 = st.columns(3)
+                    with c1:
+                        coluna_id = st.selectbox("Coluna de identificação do pedestre:", cols_disp, index=0)
+                    with c2:
+                        coluna_crescente = st.selectbox(
+                            "Coluna do sentido crescente:", cols_disp, index=1 if len(cols_disp) > 1 else 0
+                        )
+                    with c3:
+                        coluna_decrescente = st.selectbox(
+                            "Coluna do sentido decrescente:", cols_disp, index=2 if len(cols_disp) > 2 else 0
+                        )
+
+                    dados_classificados, tempos_completos, tempos_meia_crescente, tempos_meia_decrescente = (
+                        processar_excel_travessias(df_excel, coluna_id, coluna_crescente, coluna_decrescente)
+                    )
+                else:
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        coluna_id = st.selectbox("Coluna de identificação do pedestre:", cols_disp, index=0)
+                    with c2:
+                        coluna_tempo = st.selectbox(
+                            "Coluna do tempo de travessia:", cols_disp, index=1 if len(cols_disp) > 1 else 0
+                        )
+
+                    dados_classificados, tempos_completos = processar_excel_travessia_unica(
+                        df_excel, coluna_id, coluna_tempo
+                    )
 
                 st.subheader("Classificação da amostra")
                 st.dataframe(dados_classificados, use_container_width=True, hide_index=True)
@@ -362,21 +439,31 @@ def pagina_pedestres() -> None:
                 qtd_md = len(tempos_meia_decrescente)
                 qtd_sem_tempo = int(dados_classificados["tipo_travessia"].eq("Sem tempo medido").sum())
 
-                for col, (label, valor) in zip(st.columns(4), [
-                    ("Travessias completas", qtd_completas), ("Meias — crescente", qtd_mc),
-                    ("Meias — decrescente", qtd_md), ("Registros sem tempo", qtd_sem_tempo),
-                ]):
+                if duas_etapas:
+                    metricas = [
+                        ("Travessias completas", qtd_completas), ("Meias — crescente", qtd_mc),
+                        ("Meias — decrescente", qtd_md), ("Registros sem tempo", qtd_sem_tempo),
+                    ]
+                else:
+                    metricas = [("Travessias medidas", qtd_completas), ("Registros sem tempo", qtd_sem_tempo)]
+
+                for col, (label, valor) in zip(st.columns(len(metricas)), metricas):
                     col.metric(label, valor)
 
                 st.subheader("Demanda e amostras utilizadas")
-                st.dataframe(
-                    pd.DataFrame({
+                if duas_etapas:
+                    resumo_grupos = pd.DataFrame({
                         "Grupo": ["Travessia completa", "Meia travessia — crescente", "Meia travessia — decrescente"],
                         "Demanda horária utilizada": [demanda_horaria] * 3,
                         "Tempos medidos na amostra": [qtd_completas, qtd_mc, qtd_md],
-                    }),
-                    use_container_width=True, hide_index=True,
-                )
+                    })
+                else:
+                    resumo_grupos = pd.DataFrame({
+                        "Grupo": ["Travessia"],
+                        "Demanda horária utilizada": [demanda_horaria],
+                        "Tempos medidos na amostra": [qtd_completas],
+                    })
+                st.dataframe(resumo_grupos, use_container_width=True, hide_index=True)
 
         except Exception as erro:
             st.error(f"Erro ao processar o arquivo Excel: {erro}")
@@ -392,11 +479,14 @@ def pagina_pedestres() -> None:
             resultados: List[ResultadoSemaforoPedestres] = []
             avisos: List[str] = []
 
-            grupos = [
-                ("Travessia completa", tempos_completos),
-                ("Meia travessia — crescente", tempos_meia_crescente),
-                ("Meia travessia — decrescente", tempos_meia_decrescente),
-            ]
+            if duas_etapas:
+                grupos = [
+                    ("Travessia completa", tempos_completos),
+                    ("Meia travessia — crescente", tempos_meia_crescente),
+                    ("Meia travessia — decrescente", tempos_meia_decrescente),
+                ]
+            else:
+                grupos = [("Travessia", tempos_completos)]
 
             for nome, tempos in grupos:
                 if len(tempos) < 2:
@@ -446,7 +536,7 @@ def pagina_pedestres() -> None:
 
 
 # ============================================================
-# FERRAMENTA 2 — CALCULADORA SEMAFÓRICA (ENTREVERDES E CICLO)
+# FERRAMENTA 2 — CALCULADORA SEMAFÓRICA VEICULAR (ENTREVERDES E CICLO)
 # ============================================================
 
 def calcular_entreverdes(d2, v, aad, tr, i, c, travessia=False):
@@ -491,14 +581,13 @@ def tempo_verde(tc, tp, fluxos, saturacoes):
 
 def pagina_semaforo() -> None:
     """Renderiza a calculadora de entreverdes, ciclo e tempos verdes."""
-    st.title("🚥 Calculadora Semafórica")
+    st.title("🚦 Calculadora Semafórica Veicular")
     st.markdown("Ferramenta baseada no **Manual Brasileiro de Sinalização de Trânsito (Volume V) de 2022**")
     st.markdown(
         """
         Você pode baixar o documento completo clicando no link abaixo:
         [Baixar Manual em PDF](https://www.gov.br/transportes/pt-br/assuntos/transito/arquivos-senatran/docs/copy_of___05___MBST_Vol._V___Sinalizacao_Semaforica.pdf)
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
     st.divider()
@@ -716,11 +805,11 @@ def pagina_semaforo() -> None:
 st.sidebar.title("🚦 Ferramentas")
 ferramenta = st.sidebar.radio(
     "Escolha a ferramenta:",
-    ["Semáforo para Pedestres", "Calculadora Semafórica (Entreverdes e Ciclo)"],
+    ["Avaliação de Semáforo para Pedestres", "Calculadora Semafórica veicular"],
 )
 st.sidebar.divider()
 
-if ferramenta == "Semáforo para Pedestres":
+if ferramenta == "Avaliação de Semáforo para Pedestres":
     pagina_pedestres()
 else:
     pagina_semaforo()
@@ -731,11 +820,12 @@ st.sidebar.markdown(
     Aplicativo para análise de engenharia de tráfego.
 
     <div style='text-align: center; color: #90caf9; font-size: 0.85rem; margin-top: 1em;'>
-        <strong>Guilherme Andrade Teixeira</strong><br>© 2025
+        <strong>Guilherme Andrade Teixeira</strong><br>
     </div>
     """,
     unsafe_allow_html=True,
 )
+
 
 
 
