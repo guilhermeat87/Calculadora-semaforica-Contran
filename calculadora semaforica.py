@@ -1,8 +1,3 @@
-# -*- coding: utf-8 -*-
-"""
-Created on Sun Oct 26 14:13:24 2025
-
-@author: gteix
 """
 Calculadora Semafórica Veicular
 Base: Manual Brasileiro de Sinalização de Trânsito (Volume V, 2022)
@@ -706,6 +701,3 @@ def main() -> None:
 
 
 main()
-
-
-
