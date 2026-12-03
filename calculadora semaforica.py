@@ -4,12 +4,18 @@ Created on Sun Oct 26 14:13:24 2025
 
 @author: gteix
 """
+"""
+Calculadora Semafórica Veicular
+Base: Manual Brasileiro de Sinalização de Trânsito (Volume V, 2022)
 
-import io
+Etapas:
+  1. Entreverdes por fase (amarelo + vermelho geral)
+  2. Tempo de ciclo (Webster ou grau de saturação máximo)
+  3. Tempos verdes e, se necessário, recálculo da programação (itens 5.14.1 a 5.14.3)
+"""
+
 import math
-from dataclasses import dataclass
 from datetime import datetime
-from typing import List, Optional, Tuple
 
 import pandas as pd
 import streamlit as st
@@ -18,7 +24,7 @@ import streamlit as st
 # CONFIGURAÇÃO GERAL DA PÁGINA
 # ============================================================
 
-st.set_page_config(page_title="Ferramentas de Sinalização Semafórica", page_icon="🚦", layout="wide")
+st.set_page_config(page_title="Calculadora Semafórica Veicular", page_icon="🚦", layout="wide")
 
 st.markdown(
     """
@@ -38,510 +44,34 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-
-# ============================================================
-# FERRAMENTA 1 — AVALIAÇÃO DE SEMÁFORO PARA PEDESTRES
-# ============================================================
-
-CRITICO_PVER = 4750.0
-
-T_TABELA = {
-    0.05: {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365,
-           8: 2.306, 9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145,
-           15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086, 21: 2.080,
-           22: 2.074, 23: 2.069, 24: 2.064, 25: 2.060, 26: 2.056, 27: 2.052, 28: 2.048,
-           29: 2.045, 30: 2.042, "inf": 1.960},
-    0.10: {1: 6.314, 2: 2.920, 3: 2.353, 4: 2.132, 5: 2.015, 6: 1.943, 7: 1.895,
-           8: 1.860, 9: 1.833, 10: 1.812, 11: 1.796, 12: 1.782, 13: 1.771, 14: 1.761,
-           15: 1.753, 16: 1.746, 17: 1.740, 18: 1.734, 19: 1.729, 20: 1.725, 21: 1.721,
-           22: 1.717, 23: 1.714, 24: 1.711, 25: 1.708, 26: 1.706, 27: 1.703, 28: 1.701,
-           29: 1.699, 30: 1.697, "inf": 1.645},
-}
-
-
-@dataclass
-class ResultadoSemaforoPedestres:
-    tipo_travessia: str
-    periodo_critico: str
-    demanda_horaria: int
-    n_amostra: int
-    tme: float
-    desvio_padrao: float
-    erro_e0: float
-    tme_ic: Tuple[float, float]
-    pver: float
-    pver_ic: Tuple[float, float]
-    status: str
-    decisao: str
-
-
-def t_critico(graus_liberdade: int, alpha: float = 0.05) -> float:
-    """Retorna o valor crítico bilateral da distribuição t de Student."""
-    if graus_liberdade <= 0:
-        raise ValueError("Os graus de liberdade devem ser maiores que zero.")
-    tabela = T_TABELA.get(alpha, T_TABELA[0.05])
-    return tabela["inf"] if graus_liberdade > 30 else tabela[graus_liberdade]
-
-
-def calcular_estatisticas_amostra(
-    tempos_espera: List[float], alpha: float = 0.05
-) -> Tuple[float, float, float, Tuple[float, float]]:
-    """Calcula TME, desvio-padrão, margem de erro e IC a partir da amostra de tempos."""
-    n = len(tempos_espera)
-    if n < 2:
-        raise ValueError("São necessárias pelo menos duas observações de tempo.")
-    if any(pd.isna(t) for t in tempos_espera):
-        raise ValueError("A amostra contém valores vazios.")
-    if any(t < 0 for t in tempos_espera):
-        raise ValueError("Os tempos de espera não podem ser negativos.")
-
-    tme = sum(tempos_espera) / n
-    desvio_padrao = math.sqrt(sum((t - tme) ** 2 for t in tempos_espera) / (n - 1))
-    erro_e0 = t_critico(n - 1, alpha) * desvio_padrao / math.sqrt(n)
-
-    return tme, desvio_padrao, erro_e0, (max(0.0, tme - erro_e0), tme + erro_e0)
-
-
-def avaliar_grupo(
-    tipo_travessia: str, periodo: str, demanda_horaria: int,
-    tempos_amostra: List[float], alpha: float,
-) -> ResultadoSemaforoPedestres:
-    """Avalia um grupo de tempos usando a única demanda horária informada."""
-    if demanda_horaria <= 0:
-        raise ValueError("A demanda horária deve ser maior que zero.")
-
-    tme, desvio_padrao, erro_e0, tme_ic = calcular_estatisticas_amostra(tempos_amostra, alpha)
-    pver = demanda_horaria * tme
-    pver_inf = demanda_horaria * tme_ic[0]
-    pver_sup = demanda_horaria * tme_ic[1]
-
-    if pver_inf > CRITICO_PVER:
-        status = "justifica"
-        decisao = (
-            "JUSTIFICA implantar semáforo para pedestres, pois o produto entre a "
-            f"demanda horária e o limite inferior do IC do TME é {pver_inf:.0f}, "
-            f"superior ao valor crítico de {CRITICO_PVER:.0f}."
-        )
-    elif pver_sup < CRITICO_PVER:
-        status = "nao_justifica"
-        decisao = (
-            "NÃO justifica implantar semáforo para pedestres, pois o produto entre a "
-            f"demanda horária e o limite superior do IC do TME é {pver_sup:.0f}, "
-            f"inferior ao valor crítico de {CRITICO_PVER:.0f}."
-        )
-    else:
-        status = "inconclusivo"
-        decisao = (
-            f"INCONCLUSIVO, pois o valor crítico de {CRITICO_PVER:.0f} está dentro "
-            "do intervalo de confiança do PVer."
-        )
-
-    return ResultadoSemaforoPedestres(
-        tipo_travessia, periodo, demanda_horaria, len(tempos_amostra),
-        tme, desvio_padrao, erro_e0, tme_ic, pver, (pver_inf, pver_sup), status, decisao,
-    )
-
-
-def processar_excel_travessias(
-    df: pd.DataFrame, coluna_id: str, coluna_crescente: str, coluna_decrescente: str,
-) -> Tuple[pd.DataFrame, List[float], List[float], List[float]]:
-    """Classifica os pedestres conforme os tempos preenchidos e soma travessias completas."""
-    cols = [coluna_id, coluna_crescente, coluna_decrescente]
-    if len(set(cols)) < 3:
-        raise ValueError(
-            "Selecione três colunas diferentes: identificação, sentido crescente e "
-            "sentido decrescente."
-        )
-
-    dados = df[cols].copy()
-    dados.columns = ["pedestre", "tempo_crescente", "tempo_decrescente"]
-
-    orig_c, orig_d = dados["tempo_crescente"].copy(), dados["tempo_decrescente"].copy()
-    dados["tempo_crescente"] = pd.to_numeric(dados["tempo_crescente"], errors="coerce")
-    dados["tempo_decrescente"] = pd.to_numeric(dados["tempo_decrescente"], errors="coerce")
-
-    invalidos = (orig_c.notna() & dados["tempo_crescente"].isna()) | (
-        orig_d.notna() & dados["tempo_decrescente"].isna()
-    )
-    if invalidos.any():
-        linhas = [str(i + 2) for i in dados.index[invalidos]]
-        raise ValueError("Foram encontrados valores não numéricos nas linhas " + ", ".join(linhas) + ".")
-
-    negativos = (dados["tempo_crescente"] < 0).fillna(False) | (dados["tempo_decrescente"] < 0).fillna(False)
-    if negativos.any():
-        linhas = [str(i + 2) for i in dados.index[negativos]]
-        raise ValueError("Foram encontrados tempos negativos nas linhas " + ", ".join(linhas) + ".")
-
-    c_ok = dados["tempo_crescente"].notna()
-    d_ok = dados["tempo_decrescente"].notna()
-    completa, meia_c, meia_d = c_ok & d_ok, c_ok & ~d_ok, ~c_ok & d_ok
-
-    dados["tipo_travessia"] = "Sem tempo medido"
-    dados.loc[completa, "tipo_travessia"] = "Travessia completa"
-    dados.loc[meia_c, "tipo_travessia"] = "Meia travessia — crescente"
-    dados.loc[meia_d, "tipo_travessia"] = "Meia travessia — decrescente"
-
-    dados["tempo_total_analise"] = float("nan")
-    dados.loc[completa, "tempo_total_analise"] = (
-        dados.loc[completa, "tempo_crescente"] + dados.loc[completa, "tempo_decrescente"]
-    )
-    dados.loc[meia_c, "tempo_total_analise"] = dados.loc[meia_c, "tempo_crescente"]
-    dados.loc[meia_d, "tempo_total_analise"] = dados.loc[meia_d, "tempo_decrescente"]
-
-    extrair = lambda cond: dados.loc[cond, "tempo_total_analise"].astype(float).tolist()
-    return dados, extrair(completa), extrair(meia_c), extrair(meia_d)
-
-
-def processar_excel_travessia_unica(
-    df: pd.DataFrame, coluna_id: str, coluna_tempo: str,
-) -> Tuple[pd.DataFrame, List[float]]:
-    """Classifica os pedestres para vias sem canteiro (um único tempo por travessia)."""
-    cols = [coluna_id, coluna_tempo]
-    if len(set(cols)) < 2:
-        raise ValueError("Selecione duas colunas diferentes: identificação e tempo de travessia.")
-
-    dados = df[cols].copy()
-    dados.columns = ["pedestre", "tempo_travessia"]
-
-    original = dados["tempo_travessia"].copy()
-    dados["tempo_travessia"] = pd.to_numeric(dados["tempo_travessia"], errors="coerce")
-
-    invalidos = original.notna() & dados["tempo_travessia"].isna()
-    if invalidos.any():
-        linhas = [str(i + 2) for i in dados.index[invalidos]]
-        raise ValueError("Foram encontrados valores não numéricos nas linhas " + ", ".join(linhas) + ".")
-
-    negativos = (dados["tempo_travessia"] < 0).fillna(False)
-    if negativos.any():
-        linhas = [str(i + 2) for i in dados.index[negativos]]
-        raise ValueError("Foram encontrados tempos negativos nas linhas " + ", ".join(linhas) + ".")
-
-    preenchido = dados["tempo_travessia"].notna()
-    dados["tipo_travessia"] = "Sem tempo medido"
-    dados.loc[preenchido, "tipo_travessia"] = "Travessia"
-    dados["tempo_total_analise"] = dados["tempo_travessia"]
-
-    tempos = dados.loc[preenchido, "tempo_total_analise"].astype(float).tolist()
-    return dados, tempos
-
-
-def selecionar_resultado_principal(
-    resultados: List[ResultadoSemaforoPedestres], criterio: str
-) -> Optional[ResultadoSemaforoPedestres]:
-    """Seleciona o resultado que será destacado."""
-    if not resultados:
-        return None
-    chave = {
-        "Maior tempo médio de espera": lambda r: r.tme,
-        "Maior PVer médio": lambda r: r.pver,
-    }.get(criterio, lambda r: r.pver_ic[0])
-    return max(resultados, key=chave)
-
-
-def exibir_resultado(resultado: ResultadoSemaforoPedestres, principal: bool = False) -> None:
-    """Exibe os resultados estatísticos de um grupo."""
-    titulo = resultado.tipo_travessia + (" — grupo crítico" if principal else "")
-
-    with st.container(border=True):
-        st.subheader(titulo)
-
-        linhas_metricas = [
-            [("Demanda horária utilizada", f"{resultado.demanda_horaria} ped/h",
-              "Único valor de demanda informado pelo usuário."),
-             ("Amostra do grupo", f"{resultado.n_amostra} observações", None),
-             ("Tempo médio de espera", f"{resultado.tme:.2f} s", None)],
-            [("Desvio-padrão", f"{resultado.desvio_padrao:.2f} s", None),
-             ("Margem de erro", f"{resultado.erro_e0:.2f} s", None),
-             ("IC do tempo médio", f"[{resultado.tme_ic[0]:.2f}; {resultado.tme_ic[1]:.2f}] s", None)],
-            [("PVer médio", f"{resultado.pver:.0f}", "Demanda horária × tempo médio do grupo."),
-             ("PVer pelo limite inferior", f"{resultado.pver_ic[0]:.0f}",
-              "Demanda horária × limite inferior do IC do TME."),
-             ("PVer pelo limite superior", f"{resultado.pver_ic[1]:.0f}", None)],
-        ]
-        for linha in linhas_metricas:
-            for col, (label, valor, ajuda) in zip(st.columns(3), linha):
-                col.metric(label, valor, help=ajuda)
-
-        st.caption(f"Intervalo do PVer: [{resultado.pver_ic[0]:.0f}; {resultado.pver_ic[1]:.0f}]")
-        {"justifica": st.success, "nao_justifica": st.error}.get(resultado.status, st.warning)(resultado.decisao)
-
-
-def gerar_excel_resultados(
-    dados_classificados: pd.DataFrame, resultados: List[ResultadoSemaforoPedestres]
-) -> bytes:
-    """Gera um Excel com os dados classificados e os resultados."""
-    resumo = pd.DataFrame([{
-        "tipo_travessia": r.tipo_travessia, "periodo_critico": r.periodo_critico,
-        "demanda_horaria_utilizada_ped_h": r.demanda_horaria, "tamanho_amostra_n": r.n_amostra,
-        "tempo_medio_espera_s": r.tme, "desvio_padrao_s": r.desvio_padrao, "margem_erro_s": r.erro_e0,
-        "tme_limite_inferior_s": r.tme_ic[0], "tme_limite_superior_s": r.tme_ic[1],
-        "pver_medio": r.pver, "pver_limite_inferior": r.pver_ic[0], "pver_limite_superior": r.pver_ic[1],
-        "status": r.status, "decisao": r.decisao,
-    } for r in resultados])
-
-    buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        dados_classificados.to_excel(writer, sheet_name="Amostra de tempos", index=False)
-        resumo.to_excel(writer, sheet_name="Resultados", index=False)
-    buffer.seek(0)
-    return buffer.getvalue()
-
-
-def pagina_pedestres() -> None:
-    """Renderiza a ferramenta de avaliação de semáforo para pedestres."""
-    st.title("🚦 Avaliação de Implantação de Travessia Semaforizada")
-    st.markdown(
-        """
-        O aplicativo utiliza:
-
-        - **Demanda horária de pedestres**;
-        - **uma amostra de tempos de espera para travessia**, importada do Excel.
-
-        A demanda horária informada será utilizada para calcular o PVer
-        de cada tipo de travessia identificado na amostra.
-
-        Ferramenta baseada no **Manual Brasileiro de Sinalização de Trânsito (Volume V) de 2022**.
-        Você pode baixar o documento completo clicando no link abaixo:
-        [Baixar Manual em PDF](https://www.gov.br/transportes/pt-br/assuntos/transito/arquivos-senatran/docs/copy_of___05___MBST_Vol._V___Sinalizacao_Semaforica.pdf)
-        """
-    )
-
-    st.sidebar.header("Configurações estatísticas")
-    opcoes_alpha = {0.05: "5% — intervalo de confiança de 95%", 0.10: "10% — intervalo de confiança de 90%"}
-    alpha_selecionado = st.sidebar.selectbox(
-        "Nível de significância:", options=list(opcoes_alpha), format_func=lambda v: opcoes_alpha[v]
-    )
-    st.sidebar.markdown(f"**PVer crítico:** {CRITICO_PVER:.0f}")
-    st.sidebar.divider()
-    st.sidebar.markdown(
-        "**Critério positivo**\n\nDemanda horária informada × limite inferior do intervalo "
-        "de confiança do TME deve ser superior a 4.750."
-    )
-
-    st.header("1. Identificação e demanda horária")
-
-    coluna_periodo, coluna_demanda = st.columns(2)
-    with coluna_periodo:
-        periodo_input = st.text_input("Hora crítica:", value="00:00–00:00")
-    with coluna_demanda:
-        demanda_horaria = st.number_input(
-            "Demanda horária de pedestres:", min_value=1, value=1, step=1,
-            help="Total de pedestres observados no período crítico. Este único valor será utilizado no cálculo do PVer.",
-        )
-
-    st.info(
-        f"A demanda utilizada nos cálculos será de **{demanda_horaria} pedestres por hora**.\n\n"
-        "A quantidade de tempos registrados no Excel será utilizada somente como tamanho da amostra."
-    )
-
-    st.header("2. Amostra dos tempos de espera")
-
-    tipo_via = st.radio(
-        "A via possui canteiro central (travessia feita em duas etapas)?",
-        ["Sim — 2 sentidos (crescente/decrescente)", "Não — 1 sentido único"],
-        horizontal=True,
-    )
-    duas_etapas = tipo_via.startswith("Sim")
-
-    if duas_etapas:
-        st.markdown(
-            """
-            Estrutura sugerida do arquivo:
-
-            | pedestre | sentido_crescente | sentido_decrescente |
-            |---|---:|---:|
-            | 1 | 20 | 30 |
-            | 2 | 18 | |
-            | 3 | | 25 |
-            | 4 | 22 | 28 |
-
-            Classificação:
-
-            - dois sentidos preenchidos: travessia completa;
-            - somente crescente: meia travessia crescente;
-            - somente decrescente: meia travessia decrescente;
-            - dois sentidos vazios: registro sem tempo medido.
-            """
-        )
-    else:
-        st.markdown(
-            """
-            Estrutura sugerida do arquivo:
-
-            | pedestre | tempo_travessia |
-            |---|---:|
-            | 1 | 25 |
-            | 2 | 30 |
-            | 3 | |
-
-            Como a via não tem canteiro, cada pedestre atravessa em uma única etapa —
-            não há soma de dois sentidos.
-            """
-        )
-
-    arquivo_excel = st.file_uploader("Selecione o arquivo Excel com os tempos:", type=["xlsx", "xls"])
-
-    dados_classificados = None
-    tempos_completos: List[float] = []
-    tempos_meia_crescente: List[float] = []
-    tempos_meia_decrescente: List[float] = []
-
-    minimo_colunas = 3 if duas_etapas else 2
-
-    if arquivo_excel is not None:
-        try:
-            df_excel = pd.read_excel(arquivo_excel)
-
-            if df_excel.empty:
-                st.warning("O arquivo importado não possui registros.")
-            elif len(df_excel.columns) < minimo_colunas:
-                st.error(f"O arquivo deve possuir pelo menos {minimo_colunas} colunas.")
-            else:
-                st.subheader("Prévia do arquivo importado")
-                st.dataframe(df_excel.head(30), use_container_width=True, hide_index=True)
-
-                cols_disp = df_excel.columns.tolist()
-
-                if duas_etapas:
-                    c1, c2, c3 = st.columns(3)
-                    with c1:
-                        coluna_id = st.selectbox("Coluna de identificação do pedestre:", cols_disp, index=0)
-                    with c2:
-                        coluna_crescente = st.selectbox(
-                            "Coluna do sentido crescente:", cols_disp, index=1 if len(cols_disp) > 1 else 0
-                        )
-                    with c3:
-                        coluna_decrescente = st.selectbox(
-                            "Coluna do sentido decrescente:", cols_disp, index=2 if len(cols_disp) > 2 else 0
-                        )
-
-                    dados_classificados, tempos_completos, tempos_meia_crescente, tempos_meia_decrescente = (
-                        processar_excel_travessias(df_excel, coluna_id, coluna_crescente, coluna_decrescente)
-                    )
-                else:
-                    c1, c2 = st.columns(2)
-                    with c1:
-                        coluna_id = st.selectbox("Coluna de identificação do pedestre:", cols_disp, index=0)
-                    with c2:
-                        coluna_tempo = st.selectbox(
-                            "Coluna do tempo de travessia:", cols_disp, index=1 if len(cols_disp) > 1 else 0
-                        )
-
-                    dados_classificados, tempos_completos = processar_excel_travessia_unica(
-                        df_excel, coluna_id, coluna_tempo
-                    )
-
-                st.subheader("Classificação da amostra")
-                st.dataframe(dados_classificados, use_container_width=True, hide_index=True)
-
-                qtd_completas = len(tempos_completos)
-                qtd_mc = len(tempos_meia_crescente)
-                qtd_md = len(tempos_meia_decrescente)
-                qtd_sem_tempo = int(dados_classificados["tipo_travessia"].eq("Sem tempo medido").sum())
-
-                if duas_etapas:
-                    metricas = [
-                        ("Travessias completas", qtd_completas), ("Meias — crescente", qtd_mc),
-                        ("Meias — decrescente", qtd_md), ("Registros sem tempo", qtd_sem_tempo),
-                    ]
-                else:
-                    metricas = [("Travessias medidas", qtd_completas), ("Registros sem tempo", qtd_sem_tempo)]
-
-                for col, (label, valor) in zip(st.columns(len(metricas)), metricas):
-                    col.metric(label, valor)
-
-                st.subheader("Demanda e amostras utilizadas")
-                if duas_etapas:
-                    resumo_grupos = pd.DataFrame({
-                        "Grupo": ["Travessia completa", "Meia travessia — crescente", "Meia travessia — decrescente"],
-                        "Demanda horária utilizada": [demanda_horaria] * 3,
-                        "Tempos medidos na amostra": [qtd_completas, qtd_mc, qtd_md],
-                    })
-                else:
-                    resumo_grupos = pd.DataFrame({
-                        "Grupo": ["Travessia"],
-                        "Demanda horária utilizada": [demanda_horaria],
-                        "Tempos medidos na amostra": [qtd_completas],
-                    })
-                st.dataframe(resumo_grupos, use_container_width=True, hide_index=True)
-
-        except Exception as erro:
-            st.error(f"Erro ao processar o arquivo Excel: {erro}")
-
-    # Grupo crítico destacado pelo maior limite inferior do PVer
-    # (critério mais conservador, coerente com a decisão positiva).
-    criterio_final = "Maior limite inferior do PVer"
-
-    if dados_classificados is not None:
-        st.header("3. Cálculo dos resultados")
-
-        if st.button("Calcular resultados", type="primary", use_container_width=True):
-            resultados: List[ResultadoSemaforoPedestres] = []
-            avisos: List[str] = []
-
-            if duas_etapas:
-                grupos = [
-                    ("Travessia completa", tempos_completos),
-                    ("Meia travessia — crescente", tempos_meia_crescente),
-                    ("Meia travessia — decrescente", tempos_meia_decrescente),
-                ]
-            else:
-                grupos = [("Travessia", tempos_completos)]
-
-            for nome, tempos in grupos:
-                if len(tempos) < 2:
-                    avisos.append(f"{nome}: existem {len(tempos)} tempos medidos. São necessárias pelo menos duas observações.")
-                    continue
-                try:
-                    resultados.append(avaliar_grupo(nome, periodo_input, demanda_horaria, tempos, alpha_selecionado))
-                except ValueError as erro:
-                    avisos.append(f"{nome}: {erro}")
-
-            if avisos:
-                with st.expander("Avisos sobre grupos não calculados", expanded=True):
-                    for aviso in avisos:
-                        st.warning(aviso)
-
-            if not resultados:
-                st.error("Nenhum grupo possui pelo menos duas observações válidas de tempo.")
-            else:
-                resultado_principal = selecionar_resultado_principal(resultados, criterio_final)
-
-                st.divider()
-                st.header("📊 Resultados da análise")
-                for resultado in resultados:
-                    exibir_resultado(resultado, principal=(resultado is resultado_principal))
-
-                st.divider()
-                st.header("Conclusão principal")
-                st.write(
-                    "O grupo crítico foi selecionado pelo maior produto entre a demanda "
-                    "horária e o limite inferior do IC do tempo médio."
-                )
-
-                if resultado_principal is not None:
-                    st.markdown(f"**Grupo crítico:** {resultado_principal.tipo_travessia}")
-                    st.markdown(f"**Demanda horária utilizada:** {demanda_horaria} ped/h")
-                    {"justifica": st.success, "nao_justifica": st.error}.get(
-                        resultado_principal.status, st.warning
-                    )(resultado_principal.decisao)
-
-                arquivo_resultado = gerar_excel_resultados(dados_classificados, resultados)
-                st.download_button(
-                    label="Baixar resultados em Excel", data=arquivo_resultado,
-                    file_name="resultado_travessias_pedestres.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True,
-                )
+LINK_MANUAL = (
+    "https://www.gov.br/transportes/pt-br/assuntos/transito/arquivos-senatran/docs/"
+    "copy_of___05___MBST_Vol._V___Sinalizacao_Semaforica.pdf"
+)
+
+G = 9.8  # aceleração da gravidade (m/s²)
 
 
 # ============================================================
-# FERRAMENTA 2 — CALCULADORA SEMAFÓRICA VEICULAR (ENTREVERDES E CICLO)
+# FUNÇÕES DE CÁLCULO
 # ============================================================
+
+def arred_manual(x: float) -> int:
+    """Arredondamento do manual: fração >= 0,5 sobe.
+    (O round() do Python arredonda metade para o par: round(62.5) = 62.
+    O round(x, 6) interno elimina resíduos de ponto flutuante, como 62.49999999999.)"""
+    return int(math.floor(round(x, 6) + 0.5))
+
 
 def calcular_entreverdes(d2, v, aad, tr, i, c, travessia=False):
-    g = 9.8
-    ty = tr + (v / 3.6) / (2 * (aad + i * g))
+    """Entreverdes = amarelo (Eq. 6.4) + vermelho geral (Eq. 6.5).
+    O total é arredondado para cima (item de arredondamento do manual);
+    o amarelo adotado é o inteiro superior e o vermelho geral é o restante."""
+    denominador = 2 * (aad + i * G)
+    if denominador <= 0:
+        raise ValueError("Taxa de frenagem e inclinação resultam em desaceleração nula ou negativa.")
+
+    ty = tr + (v / 3.6) / denominador
     trc = (d2 + c) / (v / 3.6)
 
     if v <= 40 and ty < 3:
@@ -551,243 +81,439 @@ def calcular_entreverdes(d2, v, aad, tr, i, c, travessia=False):
     elif v == 70 and ty < 5:
         ty = 5
     if ty > 5:
-        trc += (ty - 5)
+        trc += ty - 5
         ty = 5
     if travessia:
         trc += 1
 
-    total = math.ceil(ty + trc)
-    return {"amarelo": round(ty, 2), "vermelho": round(trc, 2), "total": total}
+    total = math.ceil(round(ty + trc, 6))
+    amarelo = min(math.ceil(round(ty, 6)), total)
+    return {
+        "amarelo_calc": round(ty, 2),
+        "vermelho_calc": round(trc, 2),
+        "amarelo": amarelo,
+        "vermelho": total - amarelo,
+        "total": total,
+    }
 
 
-def webster(tp, fluxos, saturacoes):
-    yi = [v / s for v, s in zip(fluxos, saturacoes)]
-    soma_yi = sum(yi)
-    if soma_yi >= 1:
-        raise ValueError("Σyi deve ser menor que 1 para o método de Webster.")
-    ciclo_otimo = ((1.5 * tp) + 5) / (1 - soma_yi)
-    return round(ciclo_otimo, 0), yi, soma_yi
+def calcular_ciclo(tp, yi, metodo, xm=None):
+    """Retorna (tc_calculado, tc_adotado).
+    Webster: Eq. 6.11 | Grau de saturação máximo: Eqs. 6.8 e 6.9."""
+    if metodo == "Webster":
+        soma_yi = sum(yi)
+        if soma_yi >= 1:
+            raise ValueError("Σy deve ser menor que 1 para o método de Webster.")
+        tc_calc = (1.5 * tp + 5) / (1 - soma_yi)
+    else:
+        soma_p = sum(y / x for y, x in zip(yi, xm))
+        if soma_p >= 1:
+            raise ValueError("Σp ≥ 1: impossível calcular o ciclo. Reduza os graus de saturação ou os fluxos.")
+        tc_calc = tp / (1 - soma_p)
+
+    tc = arred_manual(tc_calc)
+    if tc < 1:
+        raise ValueError("Ciclo calculado inválido. Verifique o tempo perdido total (Tp).")
+    return tc_calc, tc
 
 
-def tempo_verde(tc, tp, fluxos, saturacoes):
-    yi = [v / s for v, s in zip(fluxos, saturacoes)]
+def verdes_do_ciclo(tc, tp, yi, metodo, xm=None):
+    """Tempos de verde efetivo conforme o método usado no ciclo.
+    Grau de saturação máximo: Eq. 6.12 (t = p × tc) | Webster: Eq. 6.13."""
+    if metodo == "Grau de Saturação Máximo":
+        if len(xm) != len(yi):
+            raise ValueError("Número de fases mudou: recalcule o ciclo.")
+        return [arred_manual((y / x) * tc) for y, x in zip(yi, xm)]
+
     soma_yi = sum(yi)
     if soma_yi == 0:
-        raise ValueError("Σyi não pode ser zero.")
-    teg = tc - tp
-    tempos = [round(teg * (y / soma_yi), 0) for y in yi]
-    return tempos, yi, soma_yi
+        raise ValueError("Σy não pode ser zero.")
+    if tc <= tp:
+        raise ValueError("O tempo de ciclo deve ser maior que o tempo perdido total.")
+    return [arred_manual((tc - tp) * y / soma_yi) for y in yi]
 
 
-def pagina_semaforo() -> None:
-    """Renderiza a calculadora de entreverdes, ciclo e tempos verdes."""
+def recalcular_programacao(yi, tp, seg, violados, metodo, xm=None, aj=None):
+    """Recálculo da programação (itens 5.14.1 a 5.14.3).
+
+    seg[i]: verde de segurança (real) do estágio i.
+    aj[i] = t_ent,i - t_pin,i - t_pfn,i  (verde real = verde efetivo - aj[i], Eq. 6.14).
+    metodo = 1 -> Eq. 6.16 (mesmo grau de saturação nos estágios críticos)
+    metodo = 2 -> Eq. 6.17 (grau de saturação adotado nos demais estágios)
+
+    O manual trata um estágio deficiente por vez; aqui o caso de vários estágios
+    é generalizado (Método 2 repete o cálculo se outro estágio cair abaixo do mínimo).
+    """
+    n = len(yi)
+    soma_yi = sum(yi)
+    aj = aj or [0] * n
+    fixados = set(violados)
+
+    if metodo == 1:
+        if any(yi[j] <= 0 for j in fixados):
+            raise ValueError("O Método 1 exige taxa de ocupação > 0 nos estágios com verde insuficiente.")
+        tc_calc = max((soma_yi / yi[j]) * (seg[j] + aj[j]) + tp for j in fixados)   # Eq. 6.16
+        tc = arred_manual(tc_calc)
+        efet = [arred_manual((tc - tp) * y / soma_yi) for y in yi]                   # Eq. 6.13
+        real = [max(e - a, s) for e, a, s in zip(efet, aj, seg)]
+    else:
+        while True:
+            livres = [i for i in range(n) if i not in fixados]
+            soma_p = sum(yi[i] / xm[i] for i in livres)
+            if soma_p >= 1:
+                raise ValueError("Σp ≥ 1 nos estágios livres: reduza o grau de saturação adotado.")
+            tc_calc = (sum(seg[j] + aj[j] for j in fixados) + tp) / (1 - soma_p)    # Eq. 6.17
+            novos = [i for i in livres if (yi[i] / xm[i]) * tc_calc - aj[i] < seg[i]]
+            if not novos:
+                break
+            fixados.update(novos)   # outro estágio ficou abaixo do mínimo: fixa e repete
+        tc = arred_manual(tc_calc)
+        real = [
+            seg[i] if i in fixados else max(arred_manual(yi[i] / xm[i] * tc) - aj[i], seg[i])
+            for i in range(n)
+        ]
+
+    # item [j] do manual: após os arredondamentos, ciclo = Σ verdes (efetivos) + Tp
+    tc_final = sum(r + a for r, a in zip(real, aj)) + tp
+    x = [y * tc_final / (r + a) if (r + a) > 0 else float("inf") for y, r, a in zip(yi, real, aj)]
+    return {
+        "tc_calc": tc_calc, "tc": tc, "verdes": real,
+        "fixados": sorted(fixados), "tc_final": tc_final, "x": x,
+    }
+
+
+def entreverdes_da_fase(i):
+    """Lê os parâmetros da fase i no session_state e calcula o entreverdes."""
+    ss = st.session_state
+    return calcular_entreverdes(
+        ss[f"d2_{i}"], ss[f"v_{i}"], ss[f"aad_{i}"], ss[f"tr_{i}"],
+        ss[f"i_{i}"] / 100,   # o campo está em %
+        ss[f"c_{i}"], ss[f"ped_{i}"],
+    )
+
+
+# ============================================================
+# PÁGINA
+# ============================================================
+
+def main() -> None:
     st.title("🚦 Calculadora Semafórica Veicular")
     st.markdown("Ferramenta baseada no **Manual Brasileiro de Sinalização de Trânsito (Volume V) de 2022**")
     st.markdown(
-        """
+        f"""
         Você pode baixar o documento completo clicando no link abaixo:
-        [Baixar Manual em PDF](https://www.gov.br/transportes/pt-br/assuntos/transito/arquivos-senatran/docs/copy_of___05___MBST_Vol._V___Sinalizacao_Semaforica.pdf)
+        [Baixar Manual em PDF]({LINK_MANUAL})
         """
     )
 
+    # --------------------------------------------------------
+    # 1. ENTREVERDES
+    # --------------------------------------------------------
     st.divider()
     st.header("Tempo de Entreverdes por Fase")
 
-    num_fases = st.number_input("Número de Fases", min_value=2, max_value=6, value=3, step=1)
-    fases = []
+    num_fases = int(st.number_input("Número de Fases (estágios)", min_value=2, max_value=6, value=3, step=1))
 
     for i in range(num_fases):
         with st.expander(f"⚙️ Parâmetros da Fase {i+1}", expanded=(i == 0)):
-            d2 = st.number_input(f"Extensão da trajetória (m) - Fase {i+1}", value=24, min_value=1, step=1, key=f"d2_{i}")
-            v = st.number_input(f"Velocidade (km/h) - Fase {i+1}", value=40, min_value=1, step=1, key=f"v_{i}")
-            aad = st.number_input(f"Máx. Taxa de Frenagem (m/s²) - Fase {i+1}", value=3, min_value=1, step=1, key=f"aad_{i}")
-            tr = st.number_input(f"Tempo de Reação (s) - Fase {i+1}", value=1, min_value=1, step=1, key=f"tr_{i}")
-            i_slope = st.number_input(f"Inclinação (%) - Fase {i+1}", value=0, min_value=-30, max_value=30, step=1, key=f"i_{i}") / 100
-            c = st.number_input(f"Comprimento do Veículo (m) - Fase {i+1}", value=12, min_value=1, step=1, key=f"c_{i}")
-            travessia = st.checkbox("Travessia de Pedestres no estágio subsequente?", key=f"ped_{i}")
+            st.number_input(f"Extensão da trajetória (m) - Fase {i+1}", value=24, min_value=1, step=1, key=f"d2_{i}")
+            st.number_input(f"Velocidade (km/h) - Fase {i+1}", value=40, min_value=1, step=1, key=f"v_{i}")
+            st.number_input(f"Máx. Taxa de Frenagem (m/s²) - Fase {i+1}", value=3, min_value=1, step=1, key=f"aad_{i}")
+            st.number_input(f"Tempo de Reação (s) - Fase {i+1}", value=1, min_value=1, step=1, key=f"tr_{i}")
+            st.number_input(
+                f"Inclinação (%) - Fase {i+1}", value=0, min_value=-30, max_value=30, step=1, key=f"i_{i}"
+            )
+            st.number_input(f"Comprimento do Veículo (m) - Fase {i+1}", value=12, min_value=1, step=1, key=f"c_{i}")
+            st.checkbox("Travessia de Pedestres no estágio subsequente?", key=f"ped_{i}")
 
             if st.button(f"Calcular Fase {i+1}", key=f"calc_{i}"):
-                res = calcular_entreverdes(d2, v, aad, tr, i_slope, c, travessia)
-                st.success(
-                    f"Fase {i+1}: Amarelo = {res['amarelo']}s | Vermelho = {res['vermelho']}s | Total = {res['total']}s")
-                fases.append(res)
+                try:
+                    res = entreverdes_da_fase(i)
+                    st.success(
+                        f"Fase {i+1}: Amarelo = {res['amarelo']}s (calculado {res['amarelo_calc']}s) | "
+                        f"Vermelho geral = {res['vermelho']}s (calculado {res['vermelho_calc']}s) | "
+                        f"Entreverdes = {res['total']}s"
+                    )
+                except ValueError as erro:
+                    st.error(str(erro))
 
     if st.button("Calcular Todas as Fases", key="btn_fases"):
-        fases = []
-        tp_total = 0
+        try:
+            linhas = []
+            for i in range(num_fases):
+                res = entreverdes_da_fase(i)
+                linhas.append({
+                    "Fase": f"Fase {i+1}",
+                    "Amarelo calculado (s)": res["amarelo_calc"],
+                    "Vermelho geral calculado (s)": res["vermelho_calc"],
+                    "Tempo de Amarelo (s)": res["amarelo"],
+                    "Tempo de Vermelho (s)": res["vermelho"],
+                    "Entreverdes Total (s)": res["total"],
+                })
+            df_fases = pd.DataFrame(linhas)
+            tp_total = int(df_fases["Entreverdes Total (s)"].sum())
 
-        for i in range(num_fases):
-            res = calcular_entreverdes(
-                st.session_state[f"d2_{i}"],
-                st.session_state[f"v_{i}"],
-                st.session_state[f"aad_{i}"],
-                st.session_state[f"tr_{i}"],
-                st.session_state[f"i_{i}"],
-                st.session_state[f"c_{i}"],
-                st.session_state[f"ped_{i}"],
-            )
-            fases.append({
-                "Fase": f"Fase {i+1}",
-                "Tempo de Amarelo (s)": res["amarelo"],
-                "Tempo de Vermelho (s)": res["vermelho"],
-                "Entreverdes Total (s)": res["total"]
-            })
-            tp_total += res["total"]
+            st.session_state["df_fases"] = df_fases
+            st.session_state["entreverdes"] = df_fases["Entreverdes Total (s)"].astype(int).tolist()
+            st.session_state["tp_total"] = tp_total
 
-        st.session_state["tp_total"] = tp_total
-        st.session_state["df_fases"] = pd.DataFrame(fases)
-        st.dataframe(st.session_state["df_fases"])
-        st.info(f"**Tempo Perdido Total (Tp): {tp_total:.0f} s**")
+            st.dataframe(df_fases, use_container_width=True, hide_index=True)
+            st.info(f"**Tempo Perdido Total (Tp) = soma dos entreverdes: {tp_total} s**")
+        except ValueError as erro:
+            st.error(str(erro))
 
+    # --------------------------------------------------------
+    # 2. CICLO
+    # --------------------------------------------------------
     st.divider()
     st.header("Cálculo do Ciclo Semafórico")
 
-    tp = st.number_input("Tempo Perdido Total (Tp) [s]", value=int(st.session_state.get("tp_total", 9)), min_value=0, step=1)
+    tp = st.number_input(
+        "Tempo Perdido Total (Tp) [s]", value=int(st.session_state.get("tp_total", 9)), min_value=0, step=1,
+        help="Eq. 6.1: Tp = t_ep + Σ(t_pin + t_pfn). Sem levantamento de campo, usa-se a soma dos entreverdes.",
+    )
 
-    fluxos = []
-    saturacoes = []
+    st.caption("Informe, para cada fase, o fluxo e o fluxo de saturação do **grupo de movimentos crítico** do estágio.")
 
-    cols = st.columns(2)
+    fluxos, saturacoes = [], []
+    colunas = st.columns(2)
     for i in range(num_fases):
-        with cols[0]:
-            fluxo = st.number_input(f"Fluxo de Veículos - Fase {i+1} (ucp/h)", min_value=0, value=100, step=1, key=f"fluxo_{i}")
-            fluxos.append(fluxo)
-        with cols[1]:
-            sat = st.number_input(f"Fluxo de Saturação - Fase {i+1} (ucp/h)", min_value=1, value=1800, step=1, key=f"sat_{i}")
-            saturacoes.append(sat)
+        with colunas[0]:
+            fluxos.append(st.number_input(
+                f"Fluxo de Veículos - Fase {i+1} (ucp/h)", min_value=0, value=100, step=1, key=f"fluxo_{i}"))
+        with colunas[1]:
+            saturacoes.append(st.number_input(
+                f"Fluxo de Saturação - Fase {i+1} (ucp/h)", min_value=1, value=1800, step=1, key=f"sat_{i}"))
 
     metodo_ciclo = st.radio(
         "Selecione o método de cálculo do ciclo:",
         ["Webster", "Grau de Saturação Máximo"],
         horizontal=True,
-        key="radio_metodo_ciclo"
+        key="radio_metodo_ciclo",
     )
 
     xmax = []
     if metodo_ciclo == "Grau de Saturação Máximo":
         st.info("Defina o grau de saturação máximo de cada fase (xm):")
         for i in range(num_fases):
-            xm_i = st.number_input(
+            xmax.append(st.number_input(
                 f"Grau de Saturação Máximo - Fase {i+1}",
-                min_value=0.70, max_value=0.99, value=0.90,
-                step=0.01, key=f"xmax_{i}"
-            )
-            xmax.append(xm_i)
+                min_value=0.70, max_value=0.99, value=0.90, step=0.01, key=f"xmax_{i}"))
+
+    tc_max = st.number_input(
+        "Tempo de ciclo máximo [s] (0 = não verificar)", min_value=0, value=0, step=1, key="tc_max",
+        help="Valor máximo admitido para o plano. Se o ciclo calculado ou recalculado ultrapassar, é exibido um aviso.",
+    )
 
     if st.button("Calcular Ciclo", key="btn_ciclo"):
         try:
-            yi = [v / s for v, s in zip(fluxos, saturacoes)]
-            soma_yi = sum(yi)
+            yi = [f / s for f, s in zip(fluxos, saturacoes)]
+            tc_calc, tc = calcular_ciclo(tp, yi, metodo_ciclo, xmax)
 
-            if metodo_ciclo == "Webster":
-                if soma_yi >= 1:
-                    raise ValueError("Σyi deve ser menor que 1 para Webster.")
-                tc = ((1.5 * tp) + 5) / (1 - soma_yi)
-                tc = int(round(tc))
-                metodo_label = "Webster"
-            else:
-                p = [yi[i] / xmax[i] for i in range(num_fases)]
-                soma_p = sum(p)
-
-                if soma_p >= 1:
-                    raise ValueError("Somatório p ≥ 1 — impossível calcular o ciclo.")
-
-                tc = tp / (1 - soma_p)
-                tc = int(round(tc))
-                metodo_label = "Grau de Saturação Máximo"
-
-            st.success(f"**Ciclo calculado ({metodo_label}): {tc} s**")
+            st.success(f"**Ciclo calculado ({metodo_ciclo}): {tc_calc:.1f} s → adotado: {tc} s**")
+            st.caption("y = F/FS por fase: " + " | ".join(f"Fase {i+1}: {y:.3f}" for i, y in enumerate(yi)))
+            if tc_max > 0 and tc > tc_max:
+                st.warning(f"⚠️ O ciclo adotado ({tc} s) ultrapassa o ciclo máximo ({tc_max} s).")
 
             st.session_state["tc"] = tc
-            st.session_state["fluxos"] = fluxos
-            st.session_state["saturacoes"] = saturacoes
+            st.session_state["fluxos"] = list(fluxos)
+            st.session_state["saturacoes"] = list(saturacoes)
+            st.session_state["metodo_ciclo"] = metodo_ciclo
+            st.session_state["xmax"] = list(xmax)
+            for chave in ("verdes_orig", "recalculo", "df_verde", "tc_final"):
+                st.session_state.pop(chave, None)
+        except ValueError as erro:
+            st.error(str(erro))
 
-        except Exception as e:
-            st.error(str(e))
-
+    # --------------------------------------------------------
+    # 3. VERDES E RECÁLCULO
+    # --------------------------------------------------------
     st.divider()
     st.header("Tempo Verde Efetivo")
 
-    tc_default = int(st.session_state.get("tc", 60))
-    tc_input = st.number_input("Tempo de Ciclo (tc) [s]", value=tc_default, min_value=1, step=1)
+    tc_input = st.number_input(
+        "Tempo de Ciclo (tc) [s]", value=int(st.session_state.get("tc", 60)), min_value=1, step=1)
     tp_input = st.number_input("Tempo Perdido (Tp) [s]", value=int(tp), min_value=0, step=1)
+
+    st.markdown("**Verde de segurança por fase** (item 5.14)")
+    for i, coluna in enumerate(st.columns(num_fases)):
+        coluna.number_input(f"Fase {i+1} [s]", min_value=1, value=12, step=1, key=f"seg_{i}")
+
+    aj = [0] * num_fases
+    usar_campo = st.checkbox(
+        "Informar tempos perdidos medidos em campo (t_pin e t_pfn)", key="usar_tempos_campo",
+        help="Sem essa opção, assume-se t_pin + t_pfn = entreverdes de cada estágio (verde real = verde efetivo).",
+    )
+    if usar_campo:
+        st.caption(
+            "Verde real = verde efetivo − entreverdes + t_pin + t_pfn (Eq. 6.14). "
+            "Por padrão t_pin = 0 e t_pfn = entreverdes, o que equivale a não ter ajuste."
+        )
+        entreverdes_salvos = st.session_state.get("entreverdes", [])
+        soma_perdidos = 0
+        for i in range(num_fases):
+            padrao_ent = int(entreverdes_salvos[i]) if i < len(entreverdes_salvos) else 5
+            c1, c2, c3 = st.columns(3)
+            tent = c1.number_input(f"Entreverdes - Fase {i+1} [s]", min_value=0, value=padrao_ent, step=1, key=f"tent_{i}")
+            tpin = c2.number_input(f"t_pin - Fase {i+1} [s]", min_value=0, value=0, step=1, key=f"tpin_{i}")
+            tpfn = c3.number_input(f"t_pfn - Fase {i+1} [s]", min_value=0, value=padrao_ent, step=1, key=f"tpfn_{i}")
+            aj[i] = tent - tpin - tpfn
+            soma_perdidos += tpin + tpfn
+        st.caption(f"Tp pela Eq. 6.1 (com t_ep = 0): {soma_perdidos} s. Ajuste o campo Tp acima, se necessário.")
 
     if st.button("Calcular Tempos Verdes", key="btn_verde"):
         fluxos_salvos = st.session_state.get("fluxos", [])
         saturacoes_salvas = st.session_state.get("saturacoes", [])
 
         if not fluxos_salvos or not saturacoes_salvas:
-            st.error("⚠️ Você precisa calcular o Método de Webster primeiro para definir os fluxos.")
+            st.error("⚠️ Você precisa calcular o ciclo primeiro para definir os fluxos.")
+        elif len(fluxos_salvos) != num_fases:
+            st.error("⚠️ O número de fases mudou desde o cálculo do ciclo. Calcule o ciclo novamente.")
         else:
             try:
-                tempos, yi, soma_yi = tempo_verde(tc_input, tp_input, fluxos_salvos, saturacoes_salvas)
-                df_verde = pd.DataFrame({
-                    "Fase": [f"Fase {i+1}" for i in range(len(tempos))],
-                    "Tempo Verde Efetivo (s)": tempos
-                })
+                yi = [f / s for f, s in zip(fluxos_salvos, saturacoes_salvas)]
+                metodo_salvo = st.session_state.get("metodo_ciclo", "Webster")
+                xm_salvo = st.session_state.get("xmax", [])
+                tempos = verdes_do_ciclo(tc_input, tp_input, yi, metodo_salvo, xm_salvo)
+                seg = [st.session_state[f"seg_{i}"] for i in range(num_fases)]
 
-                st.subheader("🟩 Tempos Verdes Efetivos (Cálculo Original)")
-                st.dataframe(df_verde, use_container_width=True)
+                for chave in ("verdes_orig", "recalculo", "df_verde", "tc_final"):
+                    st.session_state.pop(chave, None)
+                st.session_state["verdes_orig"] = {
+                    "tempos": tempos, "yi": yi, "tc": tc_input, "tp": tp_input, "seg": seg, "aj": list(aj),
+                }
 
-                verde_minimo = 12
-                if any(t < verde_minimo for t in tempos):
-                    st.warning(f"⚠️ Foi detectado tempo verde inferior a {verde_minimo}s. Aplicando reprogramação proporcional...")
-
-                    idx_min = int(min(range(len(tempos)), key=lambda k: tempos[k]))
-                    t_min = tempos[idx_min]
-
-                    fator = verde_minimo / max(t_min, 1)
-                    novos_tempos = [int(round(t * fator)) for t in tempos]
-                    tc_recalc = sum(novos_tempos) + tp_input
-
-                    st.info(f"🔁 Reprogramação proporcional aplicada → Fator: {fator:.2f} | Novo ciclo: {tc_recalc}s")
-
-                    df_verde_recalc = pd.DataFrame({
-                        "Fase": [f"Fase {i+1}" for i in range(len(novos_tempos))],
-                        "Verde Original (s)": tempos,
-                        "Verde Reprogramado (s)": novos_tempos
+                real = [t - a for t, a in zip(tempos, aj)]
+                if all(r >= s for r, s in zip(real, seg)):
+                    st.session_state["df_verde"] = pd.DataFrame({
+                        "Fase": [f"Fase {i+1}" for i in range(num_fases)],
+                        "Verde Efetivo (s)": tempos,
+                        "Verde Real (s)": real,
+                        "Verde de Segurança (s)": seg,
                     })
+                    st.session_state["tc_final"] = sum(tempos) + tp_input
+            except ValueError as erro:
+                st.error(str(erro))
 
-                    st.subheader("🟦 Comparativo: Verde Original × Verde Reprogramado (Proporcional)")
-                    st.dataframe(df_verde_recalc, use_container_width=True)
+    ctx = st.session_state.get("verdes_orig")
+    if ctx:
+        tempos, seg, aj_ctx = ctx["tempos"], ctx["seg"], ctx["aj"]
+        n = len(tempos)
+        real_orig = [t - a for t, a in zip(tempos, aj_ctx)]
+        violados = [i for i in range(n) if real_orig[i] < seg[i]]
 
-                    st.session_state["df_verde"] = df_verde_recalc
-                    st.session_state["tc"] = tc_recalc
+        st.subheader("🟩 Tempos verdes (cálculo original)")
+        st.dataframe(pd.DataFrame({
+            "Fase": [f"Fase {i+1}" for i in range(n)],
+            "Verde Efetivo (s)": tempos,
+            "Verde Real (s)": real_orig,
+            "Verde de Segurança (s)": seg,
+            "Situação": ["Abaixo do verde de segurança" if i in violados else "OK" for i in range(n)],
+        }), use_container_width=True, hide_index=True)
 
-                else:
-                    st.success(f"✅ Todos os tempos verdes ≥ {verde_minimo}s.")
-                    st.session_state["df_verde"] = df_verde
-                    st.session_state["tc"] = tc_input
+        if not violados:
+            soma = sum(tempos) + ctx["tp"]
+            st.success("✅ Todos os tempos verdes reais atendem ao verde de segurança.")
+            if soma != ctx["tc"]:
+                st.warning(
+                    f"Após os arredondamentos, Σ verdes efetivos + Tp = {soma} s, diferente do ciclo de "
+                    f"{ctx['tc']} s. O ciclo efetivo da programação é {soma} s."
+                )
+            if tc_max > 0 and soma > tc_max:
+                st.warning(f"⚠️ O ciclo ({soma} s) ultrapassa o ciclo máximo ({tc_max} s).")
+        else:
+            nomes = ", ".join(f"Fase {i+1}" for i in violados)
+            st.warning(
+                f"⚠️ Verde real inferior ao verde de segurança em: {nomes}. "
+                "É necessário recalcular a programação (item 5.14.1): o verde desse estágio é imposto "
+                "igual ao verde de segurança e o ciclo é recalculado."
+            )
 
-            except Exception as e:
-                st.error(str(e))
+            metodo_rec = st.radio(
+                "Método de recálculo:",
+                ["Método 2 — grau de saturação adotado", "Método 1 — mesmo grau de saturação"],
+                key="radio_metodo_rec",
+                help="Método 1: todos os grupos críticos com o mesmo grau de saturação (ciclo costuma subir muito). "
+                     "Método 2: mantém o grau de saturação desejado nos demais estágios.",
+            )
+            usa_m2 = metodo_rec.startswith("Método 2")
 
+            xm_rec = []
+            if usa_m2:
+                st.caption("Grau de saturação desejado nos estágios que não foram fixados no verde de segurança.")
+                xm_salvo = st.session_state.get("xmax", [])
+                for i in range(n):
+                    padrao = float(xm_salvo[i]) if i < len(xm_salvo) else 0.90
+                    xm_rec.append(st.number_input(
+                        f"Grau de saturação - Fase {i+1}", min_value=0.50, max_value=0.99,
+                        value=padrao, step=0.01, key=f"xmrec_{i}", disabled=(i in violados),
+                    ))
+
+            if st.button("Aplicar recálculo", key="btn_recalculo"):
+                try:
+                    res = recalcular_programacao(
+                        ctx["yi"], ctx["tp"], seg, violados, 2 if usa_m2 else 1, xm_rec, aj_ctx)
+                    res["original"] = real_orig
+                    res["metodo"] = 2 if usa_m2 else 1
+                    st.session_state["recalculo"] = res
+                    st.session_state["df_verde"] = pd.DataFrame({
+                        "Fase": [f"Fase {i+1}" for i in range(n)],
+                        "Verde Original (s)": real_orig,
+                        "Verde Recalculado (s)": res["verdes"],
+                        "Grau de Saturação (x)": [round(v, 2) for v in res["x"]],
+                    })
+                    st.session_state["tc_final"] = res["tc_final"]
+                except ValueError as erro:
+                    st.error(str(erro))
+
+            res = st.session_state.get("recalculo")
+            if res:
+                st.subheader(f"🟦 Programação recalculada (Método {res['metodo']})")
+                st.info(
+                    f"Ciclo calculado: {res['tc_calc']:.1f} s → adotado: {res['tc']} s | "
+                    f"Ciclo final (Σ verdes + Tp): {res['tc_final']} s"
+                )
+                if res["tc_final"] != res["tc"]:
+                    st.caption("Após os arredondamentos dos verdes, vale o ciclo final (Σ verdes + Tp).")
+                if tc_max > 0 and res["tc_final"] > tc_max:
+                    st.warning(
+                        f"⚠️ O ciclo recalculado ({res['tc_final']} s) ultrapassa o ciclo máximo ({tc_max} s). "
+                        "Considere outro método ou outro grau de saturação."
+                    )
+
+                st.dataframe(pd.DataFrame({
+                    "Fase": [f"Fase {i+1}" for i in range(n)],
+                    "Verde Original (s)": res["original"],
+                    "Verde Recalculado (s)": res["verdes"],
+                    "Grau de Saturação (x)": [round(v, 2) for v in res["x"]],
+                    "Situação": ["Imposto = verde de segurança" if i in res["fixados"] else "Recalculado"
+                                 for i in range(n)],
+                }), use_container_width=True, hide_index=True)
+
+    # --------------------------------------------------------
+    # 4. EXPORTAÇÃO
+    # --------------------------------------------------------
     st.divider()
     st.header("Exportar Resultados")
 
-    df_export_parts = []
-
+    partes = []
     if "df_fases" in st.session_state:
-        df_fases_export = st.session_state["df_fases"].copy()
-        df_fases_export.insert(0, "Tipo", "Entreverdes por Fase")
-        df_export_parts.append(df_fases_export)
-
+        df_f = st.session_state["df_fases"].copy()
+        df_f.insert(0, "Tipo", "Entreverdes por Fase")
+        partes.append(df_f)
     if "df_verde" in st.session_state:
-        df_verde_export = st.session_state["df_verde"].copy()
-        df_verde_export.insert(0, "Tipo", "Tempos Verdes Efetivos")
-        df_export_parts.append(df_verde_export)
+        df_v = st.session_state["df_verde"].copy()
+        df_v.insert(0, "Tipo", "Tempos Verdes")
+        partes.append(df_v)
 
-    resumo = pd.DataFrame({
-        "Tipo": ["Resumo"],
-        "Tp_Total (s)": [round(st.session_state.get("tp_total", 0), 1)],
-        "Ciclo Ótimo Webster (s)": [round(st.session_state.get("tc", 0), 1)],
-        "Data Exportação": [datetime.now().strftime("%d/%m/%Y %H:%M")],
-    })
-    df_export_parts.append(resumo)
-
-    if df_export_parts:
-        df_export = pd.concat(df_export_parts, ignore_index=True)
-        csv = df_export.to_csv(index=False).encode("utf-8")
+    if partes:
+        partes.append(pd.DataFrame({
+            "Tipo": ["Resumo"],
+            "Tp_Total (s)": [st.session_state.get("tp_total", 0)],
+            "Ciclo (s)": [st.session_state.get("tc_final", st.session_state.get("tc", 0))],
+            "Data Exportação": [datetime.now().strftime("%d/%m/%Y %H:%M")],
+        }))
+        csv = pd.concat(partes, ignore_index=True).to_csv(index=False).encode("utf-8-sig")
         st.download_button(
             label="Baixar Resultados em CSV",
             data=csv,
@@ -795,37 +521,25 @@ def pagina_semaforo() -> None:
             mime="text/csv",
         )
     else:
-        st.info("⚠️ Nenhum dado disponível para exportação. Calcule primeiro os entreverdes ou tempos verdes.")
+        st.info("⚠️ Nenhum dado disponível para exportação. Calcule primeiro os entreverdes ou os tempos verdes.")
+
+    # --------------------------------------------------------
+    # BARRA LATERAL
+    # --------------------------------------------------------
+    st.sidebar.title("🚦 Calculadora Semafórica")
+    st.sidebar.markdown(
+        """
+        Aplicativo para análise de engenharia de tráfego.
+
+        <div style='text-align: center; color: #90caf9; font-size: 0.85rem; margin-top: 1em;'>
+            <strong>Guilherme Andrade Teixeira</strong><br>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
-# ============================================================
-# NAVEGAÇÃO
-# ============================================================
-
-st.sidebar.title("🚦 Ferramentas")
-ferramenta = st.sidebar.radio(
-    "Escolha a ferramenta:",
-    ["Avaliação de Semáforo para Pedestres", "Calculadora Semafórica veicular"],
-)
-st.sidebar.divider()
-
-if ferramenta == "Avaliação de Semáforo para Pedestres":
-    pagina_pedestres()
-else:
-    pagina_semaforo()
-
-st.sidebar.divider()
-st.sidebar.markdown(
-    """
-    Aplicativo para análise de engenharia de tráfego.
-
-    <div style='text-align: center; color: #90caf9; font-size: 0.85rem; margin-top: 1em;'>
-        <strong>Guilherme Andrade Teixeira</strong><br>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
+main()
 
 
 
