@@ -4,7 +4,6 @@ Created on Sun Oct 26 14:13:24 2025
 
 @author: gteix
 """
-"""
 Calculadora Semafórica Veicular
 Base: Manual Brasileiro de Sinalização de Trânsito (Volume V, 2022)
 
@@ -12,6 +11,7 @@ Etapas:
   1. Entreverdes por fase (amarelo + vermelho geral)
   2. Tempo de ciclo (Webster ou grau de saturação máximo)
   3. Tempos verdes e, se necessário, recálculo da programação (itens 5.14.1 a 5.14.3)
+  4. Medidas de desempenho: paradas, fila máxima e atraso (itens 5.18.1 a 5.18.3)
 """
 
 import math
@@ -182,6 +182,90 @@ def recalcular_programacao(yi, tp, seg, violados, metodo, xm=None, aj=None):
     }
 
 
+def medidas_desempenho(F, FS, tc, verde_efetivo):
+    """Medidas de desempenho do grupo crítico de um estágio (itens 5.18.1 a 5.18.3).
+
+    F e FS em veíc/h (ou ucp/h); tc e verde efetivo em segundos.
+    Valores não calculáveis retornam None (tudo se F >= FS; só o atraso se x >= 1).
+    """
+    vermelho_efetivo = tc - verde_efetivo
+    p = verde_efetivo / tc                                   # fração de verde
+    x = F / (FS * p) if p > 0 else float("inf")              # grau de saturação
+    res = {"p": p, "x": x, "np_ciclo": None, "np_hora": None, "fmax": None, "td": None, "atraso": None}
+
+    if F <= 0:
+        res.update(np_ciclo=0.0, np_hora=0.0, fmax=0, td=0.0, atraso=0.0)
+        return res
+    if F >= FS:
+        return res
+
+    q = F / 3600                                             # veíc/s
+    np_ciclo = (F * FS / (FS - F)) * vermelho_efetivo / 3600  # Eq. 6.18
+    fmax = F * vermelho_efetivo / 3600                        # Eq. 6.19
+    td = F / (FS - F) * vermelho_efetivo                      # Eq. 6.20
+    res.update(
+        np_ciclo=np_ciclo, np_hora=np_ciclo * 3600 / tc,
+        fmax=math.ceil(round(fmax, 6)), td=td,
+    )
+
+    if x < 1:  # Eq. 6.22 só vale para situações não congestionadas
+        au = tc * (1 - p) ** 2 / (2 * (1 - p * x))           # Eq. 6.21 (atraso uniforme)
+        res["atraso"] = (
+            au + x ** 2 / (2 * q * (1 - x))
+            - 0.65 * (tc / q ** 2) ** (1 / 3) * x ** (2 + 5 * p)
+        )
+    return res
+
+
+def tabela_desempenho(fluxos, saturacoes, tc, efetivos):
+    """Tabela por fase e totais do cruzamento para uma programação (ciclo + verdes efetivos)."""
+    linhas = []
+    paradas, atraso_tot = [], []
+    saturadas = []
+
+    for i, (f, fs, e) in enumerate(zip(fluxos, saturacoes, efetivos)):
+        m = medidas_desempenho(f, fs, tc, e)
+        if f >= fs:
+            situacao = "F ≥ FS: demanda acima da capacidade"
+            saturadas.append(i)
+        elif m["x"] >= 1:
+            situacao = "x ≥ 1: fila residual cresce a cada ciclo (paradas e fila subestimadas; atraso não calculado)"
+            saturadas.append(i)
+        else:
+            situacao = "OK"
+
+        paradas.append(m["np_hora"])
+        atraso_tot.append(None if m["atraso"] is None else f * m["atraso"])
+
+        linhas.append({
+            "Fase": f"Fase {i+1}",
+            "F (veíc/h)": f,
+            "FS (veíc/h)": fs,
+            "Verde efetivo (s)": e,
+            "p": round(m["p"], 2),
+            "x": round(m["x"], 2) if math.isfinite(m["x"]) else None,
+            "Paradas (veíc/ciclo)": None if m["np_ciclo"] is None else round(m["np_ciclo"], 2),
+            "Paradas (veíc/h)": None if m["np_hora"] is None else round(m["np_hora"]),
+            "Fila máxima (veíc)": m["fmax"],
+            "Tempo de dissipação (s)": None if m["td"] is None else round(m["td"], 1),
+            "Atraso médio (s/veíc)": None if m["atraso"] is None else round(m["atraso"], 2),
+            "Situação": situacao,
+        })
+
+    fluxo_total = sum(fluxos)
+    tot = {"ciclo": tc, "fluxo_total": fluxo_total, "saturadas": saturadas,
+           "paradas_hora": None, "pct_paradas": None,
+           "atraso_total_s": None, "atraso_total_h": None, "atraso_medio": None}
+    if all(v is not None for v in paradas):
+        tot["paradas_hora"] = sum(paradas)
+        tot["pct_paradas"] = 100 * sum(paradas) / fluxo_total if fluxo_total > 0 else 0.0
+    if all(v is not None for v in atraso_tot):
+        tot["atraso_total_s"] = sum(atraso_tot)                      # veíc·s/h
+        tot["atraso_total_h"] = sum(atraso_tot) / 3600               # veíc·h/h
+        tot["atraso_medio"] = sum(atraso_tot) / fluxo_total if fluxo_total > 0 else 0.0
+    return pd.DataFrame(linhas), tot
+
+
 def entreverdes_da_fase(i):
     """Lê os parâmetros da fase i no session_state e calcula o entreverdes."""
     ss = st.session_state
@@ -320,7 +404,7 @@ def main() -> None:
             st.session_state["saturacoes"] = list(saturacoes)
             st.session_state["metodo_ciclo"] = metodo_ciclo
             st.session_state["xmax"] = list(xmax)
-            for chave in ("verdes_orig", "recalculo", "df_verde", "tc_final"):
+            for chave in ("verdes_orig", "recalculo", "df_verde", "tc_final", "programacao_final"):
                 st.session_state.pop(chave, None)
         except ValueError as erro:
             st.error(str(erro))
@@ -377,7 +461,7 @@ def main() -> None:
                 tempos = verdes_do_ciclo(tc_input, tp_input, yi, metodo_salvo, xm_salvo)
                 seg = [st.session_state[f"seg_{i}"] for i in range(num_fases)]
 
-                for chave in ("verdes_orig", "recalculo", "df_verde", "tc_final"):
+                for chave in ("verdes_orig", "recalculo", "df_verde", "tc_final", "programacao_final"):
                     st.session_state.pop(chave, None)
                 st.session_state["verdes_orig"] = {
                     "tempos": tempos, "yi": yi, "tc": tc_input, "tp": tp_input, "seg": seg, "aj": list(aj),
@@ -392,6 +476,11 @@ def main() -> None:
                         "Verde de Segurança (s)": seg,
                     })
                     st.session_state["tc_final"] = sum(tempos) + tp_input
+                    st.session_state["programacao_final"] = {
+                        "tc": sum(tempos) + tp_input,
+                        "efetivos": list(tempos),
+                        "origem": "Cálculo original",
+                    }
             except ValueError as erro:
                 st.error(str(erro))
 
@@ -463,6 +552,12 @@ def main() -> None:
                         "Grau de Saturação (x)": [round(v, 2) for v in res["x"]],
                     })
                     st.session_state["tc_final"] = res["tc_final"]
+                    st.session_state["programacao_final"] = {
+                        "tc": res["tc_final"],
+                        "efetivos": [r + a for r, a in zip(res["verdes"], aj_ctx)],
+                        "origem": f"Recálculo (Método {res['metodo']})",
+                        "original": {"tc": sum(tempos) + ctx["tp"], "efetivos": list(tempos)},
+                    }
                 except ValueError as erro:
                     st.error(str(erro))
 
@@ -491,7 +586,74 @@ def main() -> None:
                 }), use_container_width=True, hide_index=True)
 
     # --------------------------------------------------------
-    # 4. EXPORTAÇÃO
+    # 4. MEDIDAS DE DESEMPENHO (item 5.18)
+    # --------------------------------------------------------
+    st.divider()
+    st.header("Medidas de Desempenho")
+
+    df_desempenho = None
+    prog = st.session_state.get("programacao_final")
+    fluxos_des = st.session_state.get("fluxos", [])
+    saturacoes_des = st.session_state.get("saturacoes", [])
+
+    if not prog:
+        st.info("Calcule os tempos verdes (e o recálculo, se necessário) para avaliar paradas, fila e atraso.")
+    elif len(fluxos_des) != len(prog["efetivos"]):
+        st.warning("O número de fases mudou desde o cálculo. Recalcule o ciclo e os tempos verdes.")
+    else:
+        st.caption(
+            f"Programação avaliada: {prog['origem']} | ciclo de {prog['tc']} s. "
+            "As equações valem para o grupo crítico de cada estágio, com fluxos de chegada e saída constantes "
+            "(itens 5.18.1 a 5.18.3). O atraso (Eq. 6.22) só vale para situações não congestionadas e chegadas "
+            "aleatórias, sem interferência de semáforos a montante."
+        )
+
+        df_desempenho, tot = tabela_desempenho(fluxos_des, saturacoes_des, prog["tc"], prog["efetivos"])
+        st.dataframe(df_desempenho, use_container_width=True, hide_index=True)
+
+        for i in tot["saturadas"]:
+            st.warning(
+                f"⚠️ Fase {i+1}: grau de saturação ≥ 1 (ou fluxo ≥ fluxo de saturação). "
+                "O tempo de dissipação supera o verde e a fila residual cresce a cada ciclo; "
+                "as equações do manual não consideram essa fila, então paradas e fila ficam subestimadas "
+                "e o atraso pela Eq. 6.22 não se aplica."
+            )
+
+        def fmt(valor, formato):
+            return "—" if valor is None else format(valor, formato)
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Veículos parados (veíc/h)", fmt(tot["paradas_hora"], ".0f"))
+        m2.metric("% do fluxo total", fmt(tot["pct_paradas"], ".0f"))
+        m3.metric("Atraso total (veíc·h/h)", fmt(tot["atraso_total_h"], ".2f"))
+        m4.metric("Atraso médio ponderado (s/veíc)", fmt(tot["atraso_medio"], ".1f"))
+
+        original = prog.get("original")
+        if original:
+            _, tot_orig = tabela_desempenho(fluxos_des, saturacoes_des, original["tc"], original["efetivos"])
+            st.subheader("Impacto do recálculo")
+            st.caption(
+                "O ciclo original não pode ser implantado (verde abaixo do verde de segurança); "
+                "a comparação serve só para medir o custo do recálculo."
+            )
+
+            def linha_comparacao(rotulo, t):
+                return {
+                    "Programação": rotulo,
+                    "Ciclo (s)": t["ciclo"],
+                    "Parados (veíc/h)": None if t["paradas_hora"] is None else round(t["paradas_hora"]),
+                    "% do fluxo": None if t["pct_paradas"] is None else round(t["pct_paradas"]),
+                    "Atraso total (veíc·h/h)": None if t["atraso_total_h"] is None else round(t["atraso_total_h"], 2),
+                    "Atraso médio (s/veíc)": None if t["atraso_medio"] is None else round(t["atraso_medio"], 1),
+                }
+
+            st.dataframe(pd.DataFrame([
+                linha_comparacao("Original (inviável)", tot_orig),
+                linha_comparacao(prog["origem"], tot),
+            ]), use_container_width=True, hide_index=True)
+
+    # --------------------------------------------------------
+    # 5. EXPORTAÇÃO
     # --------------------------------------------------------
     st.divider()
     st.header("Exportar Resultados")
@@ -505,6 +667,10 @@ def main() -> None:
         df_v = st.session_state["df_verde"].copy()
         df_v.insert(0, "Tipo", "Tempos Verdes")
         partes.append(df_v)
+    if df_desempenho is not None:
+        df_d = df_desempenho.copy()
+        df_d.insert(0, "Tipo", "Medidas de Desempenho")
+        partes.append(df_d)
 
     if partes:
         partes.append(pd.DataFrame({
@@ -540,7 +706,6 @@ def main() -> None:
 
 
 main()
-
 
 
 
